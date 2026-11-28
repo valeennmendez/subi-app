@@ -25,7 +25,7 @@ Las reglas de Git, seguridad y comandos peligrosos están en `AGENTS.md` (en la 
 - **Backend:** Node.js con Express (JavaScript puro).
 - **Base de Datos:** PostgreSQL, corriendo en un contenedor de **Docker** local (con `docker-compose.yml`). No se usan servicios de base de datos en la nube en esta etapa.
 - **Autenticación:** **Propia, con JWT** (ver sección 7). No usar Supabase ni ningún servicio externo de autenticación.
-- **Pagos (Señas):** API de MercadoPago (Checkout Pro o API directa para cobrar el 15% del valor total), probado con el entorno **sandbox**.
+- **Pagos (Señas):** API de MercadoPago con **Checkout Pro** (preferencia + redirección) para cobrar el 15% del valor total, probado con el entorno **sandbox**. No se usa la API directa de pagos.
 - **Estilos:** Tailwind CSS con componentes limpios y accesibles (ej. Shadcn UI o similar adaptado a React).
 
 ## 3. Funcionalidades del MVP
@@ -36,10 +36,11 @@ Las reglas de Git, seguridad y comandos peligrosos están en `AGENTS.md` (en la 
   - Ver el listado de sus viajes y los pasajeros que han reservado.
 - **Módulo de Pasajero:**
   - Buscador de viajes por ciudad y fecha.
-  - Flujo de reserva: Al confirmar, se calcula el 15% del precio y se redirige a MercadoPago.
+  - Flujo de reserva: Al confirmar, el backend calcula el 15% del total, descuenta el asiento y redirige a MercadoPago (Checkout Pro).
   - Ver sus reservas ("Mis reservas").
 - **Sistema de Cancelaciones y Señas:**
   - Si un pasajero cancela su reserva, los asientos vuelven a estar disponibles automáticamente.
+  - Una reserva `pending` que no se paga dentro del plazo (20 minutos inicialmente) pasa a `expired` (no pagó a tiempo), distinto de `cancelled_by_passenger`, y libera sus asientos. El booking no se borra: queda como registro para auditoría.
   - La seña no es reembolsable.
 - **Sistema de Calificaciones:**
   - Al finalizar un viaje, el pasajero puede calificar al conductor (1 a 5 estrellas) y dejar una reseña breve, lo cual afectará el promedio público del conductor.
@@ -76,9 +77,10 @@ Chat entre usuarios, notificaciones por email o push, reembolsos, panel de admin
   - `trip_id` (UUID, FK -> trips.id)
   - `passenger_id` (UUID, FK -> users.id)
   - `seats_reserved` (INT)
-  - `deposit_amount` (DECIMAL - el 15% cobrado)
+  - `deposit_amount` (DECIMAL - el 15% calculado por el backend y guardado al crear el booking)
   - `payment_id` (VARCHAR - ID de transacción de MercadoPago)
-  - `status` (ENUM: 'pending', 'confirmed', 'cancelled_by_passenger')
+  - `status` (ENUM: 'pending', 'confirmed', 'cancelled_by_passenger', 'expired')
+  - `expires_at` (TIMESTAMPTZ, nullable - vencimiento de la reserva `pending`; parte del diseño objetivo, aún no implementada en la base)
   - `created_at` (TIMESTAMP)
 
 - **reviews**
@@ -103,11 +105,15 @@ El esquema se crea con scripts SQL versionados en `database/`. No usar referenci
 - **Separación de responsabilidades (API REST):** El backend de Node.js/Express debe exponer endpoints RESTful claros (`/api/auth`, `/api/trips`, `/api/bookings`, `/api/payments/webhook`). El frontend de React solo debe consumir estas rutas.
 - **Arquitectura en capas en el backend:** `routes` → `controllers` → `services` (lógica de negocio) → acceso a datos (consultas a PostgreSQL). Los controllers no contienen lógica de negocio ni SQL.
 - **Validación de entrada** en el backend para todos los endpoints (por ejemplo con Joi).
-- **Transacciones en DB:** La reserva de un asiento debe manejarse con una transacción y bloqueo de la fila del viaje (`SELECT ... FOR UPDATE`) para evitar sobredemanda (race conditions): si dos personas reservan el último asiento a la vez, solo una debe lograrlo.
+- **Transacciones en DB:** La reserva de un asiento debe manejarse con una transacción y bloqueo de la fila del viaje (`SELECT ... FOR UPDATE`) para evitar sobredemanda (race conditions): si dos personas reservan el último asiento a la vez, solo una debe lograrlo. El asiento se descuenta al **crear** el booking en estado `pending`, no al confirmarse el pago.
+- **Vencimiento y liberación de asientos:** una función de barrido reutilizable (`releaseExpiredBookings()`) pasa a `expired` los bookings `pending` vencidos y devuelve sus asientos al viaje. No se usa cron ni `pg_cron`: se llama de forma perezosa al crear una reserva (obligatorio, dentro de la transacción), en `GET /api/trips`, `GET /api/trips/:id`, `GET /api/trips/mine` y, en la Fase 6, en "Mis reservas".
+- **Pago con Checkout Pro:** se crea una preferencia de pago y se redirige al usuario. La preferencia incluye el `id` del booking como `external_reference`.
+- **Cálculo de la seña:** se hace solo en el backend, en el service, como función pura y con enteros. El total es `price_per_seat * seats_reserved` (pesos enteros) y la seña en centavos es `total * 15`, sin flotantes ni redondeo. El 15 es una constante del código, no una variable de entorno. El monto se guarda en `deposit_amount` al crear el booking; nunca se acepta un monto enviado por el frontend. El webhook compara el monto aprobado con `deposit_amount`. La API valida `price_per_seat` como entero positivo (1 a 5.000.000), pero la columna `price_per_seat` es `NUMERIC(10,2)`; por eso el service debe verificar que el precio sea entero antes de calcular la seña y fallar con un error claro si no lo es. `deposit_amount` se guarda en pesos con dos decimales (los centavos divididos por 100); el cálculo interno se hace en enteros para evitar errores de flotantes.
 - **Webhooks de MercadoPago:**
-  - La confirmación final de la reserva y la resta de `available_seats` se procesan a través del webhook.
+  - El webhook confirma el booking (`pending` -> `confirmed`) y no descuenta asientos: el descuento ocurre al crear la reserva. También compara el monto aprobado con `deposit_amount`.
   - **No confiar en el cuerpo del webhook:** consultar el estado real del pago a la API de MercadoPago usando el ID recibido antes de confirmar nada.
-  - El procesamiento debe ser **idempotente** (si el mismo aviso llega dos veces, no se descuentan asientos dos veces).
+  - El procesamiento debe ser **idempotente** (si el mismo aviso llega dos veces, no se confirma el booking dos veces).
+  - Si el pago aprobado corresponde a un booking ya `expired`, se rechaza y el booking no se revive. Es una limitación conocida del MVP porque no hay reembolsos.
   - En desarrollo se expone el servidor con ngrok para recibir los webhooks del sandbox.
 
 ## 7. Autenticación (JWT propio)
@@ -127,7 +133,7 @@ El esquema se crea con scripts SQL versionados en `database/`. No usar referenci
 
 Detallar en archivos `.env.example` (backend y frontend), **sin valores reales**:
 
-- Backend: `PORT`, `NODE_ENV`, `DATABASE_URL`, `FRONTEND_URL`, `JWT_SECRET`, `JWT_EXPIRES_IN`, credenciales de MercadoPago (access token y public key de prueba), `BACKEND_PUBLIC_URL` (URL de ngrok para webhooks en desarrollo).
+- Backend: `PORT`, `NODE_ENV`, `DATABASE_URL`, `FRONTEND_URL`, `JWT_SECRET`, `JWT_EXPIRES_IN`, `BOOKING_EXPIRATION_MINUTES` (minutos de vencimiento de la reserva `pending`, 20 por defecto), credenciales de MercadoPago (access token y public key de prueba), `BACKEND_PUBLIC_URL` (URL de ngrok para webhooks en desarrollo).
 - Frontend: `VITE_API_URL`.
 
 ## 9. Fases de desarrollo
@@ -139,8 +145,8 @@ Cada fase termina probada, commiteada y aprobada antes de pasar a la siguiente.
 2. **Autenticación JWT:** registro, login, logout, `/me` y rutas protegidas.
 3. **Viajes (conductor):** crear viaje y listar "mis viajes".
 4. **Búsqueda (pasajero):** buscador por ciudad y fecha, y detalle de viaje.
-5. **Reserva y pago de la seña:** reserva con transacción, redirección a MercadoPago sandbox y webhook de confirmación.
-6. **Mis reservas y cancelaciones.**
+5. **Reserva y pago de la seña:** reserva con transacción y descuento de asiento, vencimiento de la reserva `pending`, redirección a MercadoPago (Checkout Pro) sandbox y webhook de confirmación.
+6. **Mis reservas y cancelaciones:** incluye el barrido perezoso de reservas vencidas al listar "Mis reservas".
 7. **Calificaciones.**
 8. **Pulido mobile-first, mensajes de error y README final.**
 
