@@ -57,6 +57,18 @@ export async function findTripsByDriverId(driverId) {
   return rows;
 }
 
+export async function findTripIdsByDriverId(driverId) {
+  const { rows } = await pool.query(
+    `SELECT id
+     FROM trips
+     WHERE driver_id = $1
+     ORDER BY id`,
+    [driverId],
+  );
+
+  return rows.map((row) => row.id);
+}
+
 export async function findScheduledTrips({
   originPrefix,
   destinationPrefix,

@@ -3,8 +3,10 @@ import {
   createTrip,
   findScheduledTrips,
   findTripByIdWithDriver,
+  findTripIdsByDriverId,
   findTripsByDriverId,
 } from '../repositories/trip.repository.js';
+import { releaseExpiredBookingsSafely } from './booking.service.js';
 import { toPublicTrip, toPublicTripDetail } from '../utils/trip.mapper.js';
 import { isUuid } from '../utils/uuid.js';
 
@@ -80,6 +82,11 @@ export async function createTripForDriver(driverId, tripData) {
 }
 
 export async function listTripsForDriver(driverId) {
+  const tripIds = await findTripIdsByDriverId(driverId);
+
+  // Con un array vacío el barrido no abre transacción.
+  await releaseExpiredBookingsSafely({ tripIds });
+
   const tripRows = await findTripsByDriverId(driverId);
 
   return tripRows.map(toPublicTrip);
@@ -91,6 +98,8 @@ export async function searchAvailableTrips({
   date,
   seats,
 }) {
+  await releaseExpiredBookingsSafely();
+
   const tripRows = await findScheduledTrips({
     originPrefix: origin ? normalizeSearchTerm(origin) : null,
     destinationPrefix: destination ? normalizeSearchTerm(destination) : null,
@@ -105,6 +114,8 @@ export async function getTripDetail(id) {
   if (!isUuid(id)) {
     throw new AppError(404, 'Viaje no encontrado');
   }
+
+  await releaseExpiredBookingsSafely({ tripIds: [id] });
 
   const tripRow = await findTripByIdWithDriver(id);
 
