@@ -19,6 +19,8 @@ describe('cálculo de la seña', () => {
   it('devuelve el monto en pesos con dos decimales', () => {
     assert.equal(calculateDepositAmount(1500, 2), '450.00');
     assert.equal(calculateDepositAmount(12001, 1), '1800.15');
+    assert.equal(calculateDepositAmount(7, 1), '1.05');
+    assert.equal(calculateDepositAmount(1, 1), '0.15');
   });
 
   it('formatea el monto a partir del string de NUMERIC(10,2)', () => {
