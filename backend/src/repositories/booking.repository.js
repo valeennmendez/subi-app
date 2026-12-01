@@ -56,3 +56,78 @@ export async function increaseAvailableSeats(db, tripId, seats) {
     [seats, tripId],
   );
 }
+
+// La creación de reservas bloquea siempre primero trips y después bookings,
+// el mismo orden que usa el barrido, para que dos transacciones no se
+// bloqueen mutuamente.
+export async function lockTripForBooking(db, tripId) {
+  const { rows } = await db.query(
+    `SELECT id
+     FROM trips
+     WHERE id = $1
+     FOR UPDATE`,
+    [tripId],
+  );
+
+  return rows[0] ?? null;
+}
+
+export async function findTripForBooking(db, tripId) {
+  const { rows } = await db.query(
+    `SELECT status, driver_id, available_seats, price_per_seat,
+            (departure_time > now()) AS departure_in_future
+     FROM trips
+     WHERE id = $1
+     LIMIT 1`,
+    [tripId],
+  );
+
+  return rows[0] ?? null;
+}
+
+export async function findActiveBooking(db, { tripId, passengerId }) {
+  const { rows } = await db.query(
+    `SELECT id
+     FROM bookings
+     WHERE trip_id = $1
+       AND passenger_id = $2
+       AND status IN ('pending', 'confirmed')
+     LIMIT 1`,
+    [tripId, passengerId],
+  );
+
+  return rows[0] ?? null;
+}
+
+// expires_at se calcula con el reloj de la base: no depende del reloj de
+// JavaScript y queda consistente con el barrido, que también usa now().
+export async function insertPendingBooking(
+  db,
+  { tripId, passengerId, seatsReserved, depositAmount, expirationMinutes },
+) {
+  const { rows } = await db.query(
+    `INSERT INTO bookings (
+       trip_id, passenger_id, seats_reserved, deposit_amount, status, expires_at
+     )
+     VALUES ($1, $2, $3, $4, 'pending', now() + make_interval(mins => $5::int))
+     RETURNING id, trip_id, seats_reserved, deposit_amount, status,
+               expires_at, created_at`,
+    [tripId, passengerId, seatsReserved, depositAmount, expirationMinutes],
+  );
+
+  return rows[0];
+}
+
+// El WHERE vuelve a comprobar los asientos: es una defensa extra además del
+// CHECK de la base y del chequeo previo en el service.
+export async function decreaseAvailableSeats(db, tripId, seats) {
+  const { rowCount } = await db.query(
+    `UPDATE trips
+     SET available_seats = available_seats - $1
+     WHERE id = $2
+       AND available_seats >= $1`,
+    [seats, tripId],
+  );
+
+  return rowCount;
+}

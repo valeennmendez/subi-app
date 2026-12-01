@@ -46,6 +46,23 @@ try {
   process.exit(1);
 }
 
+const rawBookingExpirationMinutes = process.env.BOOKING_EXPIRATION_MINUTES;
+const bookingExpirationMinutes =
+  rawBookingExpirationMinutes === undefined ||
+  rawBookingExpirationMinutes.trim() === ''
+    ? 20
+    : Number(rawBookingExpirationMinutes);
+
+if (
+  !Number.isInteger(bookingExpirationMinutes) ||
+  bookingExpirationMinutes <= 0
+) {
+  console.error(
+    'La variable BOOKING_EXPIRATION_MINUTES debe ser un entero positivo',
+  );
+  process.exit(1);
+}
+
 const port = Number(process.env.PORT);
 
 if (!Number.isInteger(port) || port < 1 || port > 65535) {
@@ -60,4 +77,5 @@ export const env = Object.freeze({
   frontendUrl: process.env.FRONTEND_URL,
   jwtSecret,
   jwtExpiresIn,
+  bookingExpirationMinutes,
 });
