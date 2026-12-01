@@ -1,0 +1,63 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import {
+  calculateDepositAmount,
+  calculateDepositCents,
+} from '../src/utils/deposit.js';
+
+describe('cálculo de la seña', () => {
+  it('calcula los centavos con enteros', () => {
+    assert.equal(calculateDepositCents(1500, 2), 45000);
+    assert.equal(calculateDepositCents(12001, 1), 180015);
+  });
+
+  it('acepta el precio como string de NUMERIC(10,2)', () => {
+    assert.equal(calculateDepositCents('1500.00', 2), 45000);
+    assert.equal(calculateDepositCents('12001.00', 1), 180015);
+  });
+
+  it('devuelve el monto en pesos con dos decimales', () => {
+    assert.equal(calculateDepositAmount(1500, 2), '450.00');
+    assert.equal(calculateDepositAmount(12001, 1), '1800.15');
+  });
+
+  it('formatea el monto a partir del string de NUMERIC(10,2)', () => {
+    assert.equal(calculateDepositAmount('1500.00', 2), '450.00');
+  });
+
+  it('lanza un error si el precio tiene decimales', () => {
+    assert.throws(
+      () => calculateDepositCents('1500.50', 1),
+      /El precio por asiento debe ser un entero positivo/,
+    );
+    assert.throws(
+      () => calculateDepositAmount(1500.5, 1),
+      /El precio por asiento debe ser un entero positivo/,
+    );
+  });
+
+  it('lanza un error si el precio no es un entero positivo', () => {
+    for (const invalidPrice of [0, -1, 'abc', null, undefined, '1e3']) {
+      assert.throws(
+        () => calculateDepositCents(invalidPrice, 1),
+        /El precio por asiento debe ser un entero positivo/,
+      );
+    }
+  });
+
+  it('lanza un error si los asientos no son un entero positivo', () => {
+    for (const invalidSeats of [0, -1, 1.5, null, undefined]) {
+      assert.throws(
+        () => calculateDepositCents(1500, invalidSeats),
+        /La cantidad de asientos debe ser un entero positivo/,
+      );
+    }
+  });
+
+  it('calculateDepositAmount también valida las entradas', () => {
+    assert.throws(
+      () => calculateDepositAmount(1500, 1.5),
+      /La cantidad de asientos debe ser un entero positivo/,
+    );
+  });
+});
