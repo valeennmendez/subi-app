@@ -1,3 +1,5 @@
+import { pool } from './db.js';
+
 // Payload válido para POST /api/trips. La fecha es futura y tiene offset.
 export const VALID_TRIP = {
   origin_city: 'Rosario',
@@ -27,4 +29,39 @@ export function buildTrip(overrides = {}) {
 
 export function buildFutureTrip(overrides = {}) {
   return buildTrip({ departure_time: futureDepartureTime(), ...overrides });
+}
+
+// Inserta un viaje sin pasar por la API: permite fechas pasadas o estados
+// que el endpoint de creación no acepta.
+export async function insertTrip({
+  driverId,
+  departureTime = futureDepartureTime(),
+  totalSeats = 3,
+  availableSeats = totalSeats,
+  pricePerSeat = 1500,
+  status = 'scheduled',
+  originCity = 'Rosario',
+  destinationCity = 'Córdoba',
+}) {
+  const { rows } = await pool.query(
+    `INSERT INTO trips (
+       driver_id, origin_city, destination_city, departure_time,
+       total_seats, available_seats, price_per_seat, status
+     )
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+     RETURNING id, driver_id, departure_time, total_seats, available_seats,
+               price_per_seat, status`,
+    [
+      driverId,
+      originCity,
+      destinationCity,
+      departureTime,
+      totalSeats,
+      availableSeats,
+      pricePerSeat,
+      status,
+    ],
+  );
+
+  return rows[0];
 }

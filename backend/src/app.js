@@ -4,6 +4,7 @@ import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
 import { env } from './config/env.js';
 import { authRouter } from './routes/auth.routes.js';
+import { bookingsRouter } from './routes/bookings.routes.js';
 import { healthRouter } from './routes/health.routes.js';
 import { tripsRouter } from './routes/trips.routes.js';
 import { notFoundHandler } from './middlewares/not-found.middleware.js';
@@ -19,6 +20,7 @@ app.use(cookieParser());
 app.use('/api/health', healthRouter);
 app.use('/api/auth', authRouter);
 app.use('/api/trips', tripsRouter);
+app.use('/api/bookings', bookingsRouter);
 
 app.use(notFoundHandler);
 app.use(errorHandler);
