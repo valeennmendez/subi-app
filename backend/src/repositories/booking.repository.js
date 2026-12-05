@@ -48,6 +48,21 @@ export async function expirePendingBookings(db, tripIds) {
   return rows;
 }
 
+// RETURNING solo devuelve la fila si este proceso la pasó de pending a
+// expired: si otro ya la venció o la confirmó, no hay asientos que devolver.
+export async function expireBookingById(db, bookingId) {
+  const { rows } = await db.query(
+    `UPDATE bookings
+     SET status = 'expired'
+     WHERE id = $1
+       AND status = 'pending'
+     RETURNING trip_id, seats_reserved`,
+    [bookingId],
+  );
+
+  return rows[0] ?? null;
+}
+
 export async function increaseAvailableSeats(db, tripId, seats) {
   await db.query(
     `UPDATE trips
@@ -60,9 +75,12 @@ export async function increaseAvailableSeats(db, tripId, seats) {
 // La creación de reservas bloquea siempre primero trips y después bookings,
 // el mismo orden que usa el barrido, para que dos transacciones no se
 // bloqueen mutuamente.
+//
+// Devuelve los asientos porque la compensación del pago necesita validar la
+// invariante antes de devolverlos.
 export async function lockTripForBooking(db, tripId) {
   const { rows } = await db.query(
-    `SELECT id
+    `SELECT id, total_seats, available_seats
      FROM trips
      WHERE id = $1
      FOR UPDATE`,
@@ -75,6 +93,7 @@ export async function lockTripForBooking(db, tripId) {
 export async function findTripForBooking(db, tripId) {
   const { rows } = await db.query(
     `SELECT status, driver_id, available_seats, price_per_seat,
+            origin_city, destination_city,
             (departure_time > now()) AS departure_in_future
      FROM trips
      WHERE id = $1
@@ -116,6 +135,17 @@ export async function insertPendingBooking(
   );
 
   return rows[0];
+}
+
+// Se guarda como mejor esfuerzo después de crear la preferencia: si falla, el
+// webhook encuentra la reserva por external_reference.
+export async function updateBookingPreferenceId(db, bookingId, preferenceId) {
+  await db.query(
+    `UPDATE bookings
+     SET preference_id = $1
+     WHERE id = $2`,
+    [preferenceId, bookingId],
+  );
 }
 
 // El WHERE vuelve a comprobar los asientos: es una defensa extra además del
