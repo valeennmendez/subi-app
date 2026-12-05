@@ -70,6 +70,39 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
   process.exit(1);
 }
 
+// Opcionales: el backend arranca sin credenciales de MercadoPago. Una variable
+// vacía se trata como ausente.
+function readOptionalVariable(name) {
+  const value = process.env[name];
+
+  if (value === undefined || value.trim() === '') {
+    return undefined;
+  }
+
+  return value.trim();
+}
+
+const mpAccessToken = readOptionalVariable('MP_ACCESS_TOKEN');
+
+const rawBackendPublicUrl = readOptionalVariable('BACKEND_PUBLIC_URL');
+let backendPublicUrl;
+
+if (rawBackendPublicUrl !== undefined) {
+  try {
+    const parsed = new URL(rawBackendPublicUrl);
+
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error('protocolo no soportado');
+    }
+
+    backendPublicUrl = rawBackendPublicUrl;
+  } catch {
+    // Solo se muestra el nombre, nunca el valor.
+    console.error('La variable BACKEND_PUBLIC_URL debe ser una URL válida');
+    process.exit(1);
+  }
+}
+
 export const env = Object.freeze({
   port,
   nodeEnv: process.env.NODE_ENV,
@@ -78,4 +111,6 @@ export const env = Object.freeze({
   jwtSecret,
   jwtExpiresIn,
   bookingExpirationMinutes,
+  mpAccessToken,
+  backendPublicUrl,
 });
