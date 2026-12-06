@@ -25,7 +25,7 @@ Las reglas de Git, seguridad y comandos peligrosos están en `AGENTS.md` (en la 
 - **Backend:** Node.js con Express (JavaScript puro).
 - **Base de Datos:** PostgreSQL, corriendo en un contenedor de **Docker** local (con `docker-compose.yml`). No se usan servicios de base de datos en la nube en esta etapa.
 - **Autenticación:** **Propia, con JWT** (ver sección 7). No usar Supabase ni ningún servicio externo de autenticación.
-- **Pagos (Señas):** API de MercadoPago con **Checkout Pro** (preferencia + redirección) para cobrar el 15% del valor total, probado con el entorno **sandbox**. No se usa la API directa de pagos.
+- **Pagos (Señas):** API de MercadoPago con **Checkout Pro** (preferencia + redirección) para cobrar el 15% del valor total, probado con el entorno **sandbox**. La preferencia se crea con la API HTTP de Checkout Pro usando `fetch` nativo, sin SDK. No se usa la API directa de pagos.
 - **Estilos:** Tailwind CSS con componentes limpios y accesibles (ej. Shadcn UI o similar adaptado a React).
 
 ## 3. Funcionalidades del MVP
@@ -36,12 +36,12 @@ Las reglas de Git, seguridad y comandos peligrosos están en `AGENTS.md` (en la 
   - Ver el listado de sus viajes y los pasajeros que han reservado.
 - **Módulo de Pasajero:**
   - Buscador de viajes por ciudad y fecha.
-  - Flujo de reserva: Al confirmar, el backend calcula el 15% del total, descuenta los asientos y redirige a MercadoPago (Checkout Pro).
+  - Flujo de reserva: Al confirmar, el backend calcula el 15% del total, descuenta los asientos y, cuando la preferencia de pago se crea bien, responde **201** con `{ booking, payment_url }` (`payment_url` al nivel superior); el frontend redirige al pasajero a `payment_url`. El `booking` incluye `deposit_amount` (el monto de la seña) pero no `payment_id` ni `preference_id`.
   - Un pasajero tiene a lo sumo una reserva activa por viaje (`pending` o `confirmed`), y puede reservar varios asientos en esa única reserva. Las reservas `expired` y `cancelled_by_passenger` no cuentan para ese límite.
   - Ver sus reservas ("Mis reservas").
 - **Sistema de Cancelaciones y Señas:**
   - Si un pasajero cancela su reserva, los asientos vuelven a estar disponibles automáticamente.
-  - Una reserva `pending` que no se paga dentro del plazo (20 minutos inicialmente) pasa a `expired` (no pagó a tiempo), distinto de `cancelled_by_passenger`, y libera sus asientos. El booking no se borra: queda como registro para auditoría.
+  - Una reserva `pending` que no se paga dentro del plazo (20 minutos inicialmente) pasa a `expired` (no pagó a tiempo), distinto de `cancelled_by_passenger`, y libera sus asientos. El booking no se borra: queda como registro para auditoría. También se usa `expired` cuando falla la creación de la preferencia de pago al reservar (ver sección 6).
   - La seña no es reembolsable.
 - **Sistema de Calificaciones:**
   - Al finalizar un viaje, el pasajero puede calificar al conductor (1 a 5 estrellas) y dejar una reseña breve, lo cual afectará el promedio público del conductor.
@@ -111,7 +111,9 @@ El esquema se crea con scripts SQL versionados en `database/`. No usar referenci
 - **Transacciones en DB:** La reserva de un asiento debe manejarse con una transacción y bloqueo de la fila del viaje (`SELECT ... FOR UPDATE`) para evitar sobredemanda (race conditions): si dos personas reservan el último asiento a la vez, solo una debe lograrlo. El asiento se descuenta al **crear** el booking en estado `pending`, no al confirmarse el pago.
 - **Vencimiento y liberación de asientos:** una función de barrido reutilizable (`releaseExpiredBookings()`) pasa a `expired` los bookings `pending` vencidos y devuelve sus asientos al viaje. No se usa cron ni `pg_cron`: se llama de forma perezosa al crear una reserva (obligatorio, dentro de la transacción y **antes del `INSERT` del booking**, porque los `pending` vencidos sin barrer cuentan para el índice UNIQUE de reserva activa), en `GET /api/trips`, `GET /api/trips/:id`, `GET /api/trips/mine` y, en la Fase 6, en "Mis reservas". El service siempre informa `expires_at` al crear el booking.
 - **Reserva activa única:** si el índice UNIQUE de reserva activa se viola igual (por ejemplo, por un doble clic), el service traduce el error a un mensaje claro para el usuario, no a un 500.
-- **Pago con Checkout Pro:** se crea una preferencia de pago y se redirige al usuario. La preferencia incluye el `id` del booking como `external_reference`.
+- **Pago con Checkout Pro:** `POST /api/bookings` responde **201** con `{ booking, payment_url }`: `payment_url` va al nivel superior; el `booking` incluye `deposit_amount` (el monto de la seña) pero no `payment_id` ni `preference_id`. La preferencia se crea **después del `COMMIT`** de la reserva y fuera de su transacción: una llamada externa dentro de la transacción mantendría bloqueado el viaje y frenaría al resto. `preference_id` se guarda como mejor esfuerzo después de crear la preferencia (si falla el guardado, la respuesta es igual 201) y el webhook **no** depende de él: encuentra la reserva por `external_reference`.
+- **Preferencia de pago:** un único ítem con título `Seña: Origen → Destino` (tope propio de 100 caracteres), moneda ARS y monto igual a `deposit_amount`; `external_reference` igual al `id` del booking; `expires: true` y vencimiento alineado con el `expires_at` de la reserva, con fechas en offset `-03:00`; `ticket` excluido de los tipos de pago; `back_urls` hacia `${FRONTEND_URL}/reservas/pago/exito`, `${FRONTEND_URL}/reservas/pago/pendiente` y `${FRONTEND_URL}/reservas/pago/error`; `auto_return: 'approved'` **solo si `FRONTEND_URL` no es una URL local** (con URLs locales MercadoPago responde 400 si hay `auto_return`, verificado contra la sandbox); y `notification_url` = `${BACKEND_PUBLIC_URL}/api/payments/webhook` solo si `BACKEND_PUBLIC_URL` está configurada.
+- **Fallo al iniciar el pago:** si falla la creación de la preferencia, se compensa en una transacción nueva (primero se bloquea el viaje y después la reserva): la reserva pasa de `pending` a `expired` y se devuelven los asientos; el endpoint responde **502** con "No pudimos iniciar el pago. Intentá de nuevo en unos minutos.". Si la compensación falla, se loguea y la reserva vence sola. Una reserva compensada queda `expired` con `expires_at` en el futuro.
 - **Cálculo de la seña:** se hace solo en el backend, en el service, como función pura y con enteros. El total es `price_per_seat * seats_reserved` (pesos enteros) y la seña en centavos es `total * 15`, sin flotantes ni redondeo. El 15 es una constante del código, no una variable de entorno. El monto se guarda en `deposit_amount` al crear el booking; nunca se acepta un monto enviado por el frontend. El webhook compara el monto aprobado con `deposit_amount`. La API valida `price_per_seat` como entero positivo (1 a 5.000.000), pero la columna `price_per_seat` es `NUMERIC(10,2)`; por eso el service debe verificar que el precio sea entero antes de calcular la seña y fallar con un error claro si no lo es. `deposit_amount` se guarda en pesos con dos decimales (los centavos divididos por 100); el cálculo interno se hace en enteros para evitar errores de flotantes.
 - **Webhooks de MercadoPago:**
   - Validar la firma `x-signature` con una clave secreta propia del webhook (`MP_WEBHOOK_SECRET`). Firma inválida: responder **401**.
@@ -141,7 +143,7 @@ El esquema se crea con scripts SQL versionados en `database/`. No usar referenci
 
 Detallar en archivos `.env.example` (backend y frontend), **sin valores reales**:
 
-- Backend: `PORT`, `NODE_ENV`, `DATABASE_URL`, `FRONTEND_URL`, `JWT_SECRET`, `JWT_EXPIRES_IN`, `BOOKING_EXPIRATION_MINUTES` (minutos de vencimiento de la reserva `pending`, 20 por defecto), credenciales de MercadoPago (access token y public key de prueba), `MP_WEBHOOK_SECRET` (clave secreta para validar la firma `x-signature` del webhook), `BACKEND_PUBLIC_URL` (URL de ngrok para webhooks en desarrollo).
+- Backend: `PORT`, `NODE_ENV`, `DATABASE_URL`, `FRONTEND_URL`, `JWT_SECRET`, `JWT_EXPIRES_IN`, `BOOKING_EXPIRATION_MINUTES` (minutos de vencimiento de la reserva `pending`, 20 por defecto), `MP_ACCESS_TOKEN` (access token de prueba; **opcional** al arrancar: si falta, crear una preferencia falla con 502), `MP_PUBLIC_KEY` (public key de prueba; hoy no se usa: Checkout Pro redirige a MercadoPago), `MP_WEBHOOK_SECRET` (clave secreta para validar la firma `x-signature` del webhook), `BACKEND_PUBLIC_URL` (URL de ngrok para webhooks en desarrollo; **opcional** al arrancar, si está debe ser una URL `http` o `https` válida y se usa para `notification_url`).
 - Frontend: `VITE_API_URL`.
 
 ## 9. Fases de desarrollo
