@@ -52,10 +52,27 @@ export async function setAvailableSeats(tripId, availableSeats) {
 export async function findBooking(id) {
   const { rows } = await pool.query(
     `SELECT id, trip_id, passenger_id, seats_reserved, deposit_amount,
-            status, expires_at, payment_id
+            status, expires_at, payment_id, preference_id
      FROM bookings
      WHERE id = $1`,
     [id],
+  );
+
+  return rows[0] ?? null;
+}
+
+// En los tests de fallo del pago no hay id en la respuesta: se busca la
+// reserva creada por este pasajero para ese viaje.
+export async function findBookingByTripAndPassenger(tripId, passengerId) {
+  const { rows } = await pool.query(
+    `SELECT id, trip_id, passenger_id, seats_reserved, deposit_amount,
+            status, expires_at, payment_id, preference_id
+     FROM bookings
+     WHERE trip_id = $1
+       AND passenger_id = $2
+     ORDER BY created_at DESC
+     LIMIT 1`,
+    [tripId, passengerId],
   );
 
   return rows[0] ?? null;

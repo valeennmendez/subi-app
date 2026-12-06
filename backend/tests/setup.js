@@ -45,3 +45,18 @@ if (!databaseName.endsWith('_test')) {
 // Se fuerza test para desactivar el rate limit y emitir cookies sin Secure,
 // sin importar el NODE_ENV que traiga el archivo de entorno.
 process.env.NODE_ENV = 'test';
+
+// El gateway lee globalThis.fetch en cada llamada, así que los tests lo
+// reemplazan con mock.method y lo restauran. Esta guarda evita que un test
+// que olvide stubbear haga una llamada real con las credenciales de .env.
+globalThis.fetch = async () => {
+  throw new Error(
+    'Los tests no pueden hacer llamadas de red reales: stubbéa fetch con mock.method',
+  );
+};
+
+// Este archivo se evalúa antes de config/env.js (los tests lo importan
+// primero) y dotenv no pisa variables ya definidas. Así ningún test usa un
+// token real de .env ni el BACKEND_PUBLIC_URL del entorno del desarrollador.
+process.env.MP_ACCESS_TOKEN = 'test-access-token';
+process.env.BACKEND_PUBLIC_URL = '';
