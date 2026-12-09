@@ -148,6 +148,53 @@ export async function updateBookingPreferenceId(db, bookingId, preferenceId) {
   );
 }
 
+// El webhook bloquea solo esta fila de bookings: el orden de bloqueo del
+// proyecto es trips antes que bookings y este flujo no pide trips.
+export async function findBookingForPaymentForUpdate(db, bookingId) {
+  const { rows } = await db.query(
+    `SELECT id, status, deposit_amount, expires_at, payment_id
+     FROM bookings
+     WHERE id = $1
+     FOR UPDATE`,
+    [bookingId],
+  );
+
+  return rows[0] ?? null;
+}
+
+// La condición status = 'pending' es la transición condicional que hace
+// idempotente al webhook; con la fila bloqueada también es una red de
+// seguridad. RETURNING vacío significa que la fila no estaba pending.
+export async function confirmBookingPayment(db, bookingId, paymentId) {
+  const { rows } = await db.query(
+    `UPDATE bookings
+     SET status = 'confirmed', payment_id = $1
+     WHERE id = $2
+       AND status = 'pending'
+     RETURNING id`,
+    [paymentId, bookingId],
+  );
+
+  return rows[0] ?? null;
+}
+
+// Pago aprobado de una reserva ya vencida: se guarda para resolverlo a mano,
+// sin cambiar el estado (la reserva no se revive). payment_id es UNIQUE, así
+// que un segundo pago no se guarda.
+export async function savePaymentIdOnExpiredBooking(db, bookingId, paymentId) {
+  const { rows } = await db.query(
+    `UPDATE bookings
+     SET payment_id = $1
+     WHERE id = $2
+       AND status = 'expired'
+       AND payment_id IS NULL
+     RETURNING id`,
+    [paymentId, bookingId],
+  );
+
+  return rows[0] ?? null;
+}
+
 // El WHERE vuelve a comprobar los asientos: es una defensa extra además del
 // CHECK de la base y del chequeo previo en el service.
 export async function decreaseAvailableSeats(db, tripId, seats) {
