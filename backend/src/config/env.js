@@ -83,6 +83,7 @@ function readOptionalVariable(name) {
 }
 
 const mpAccessToken = readOptionalVariable('MP_ACCESS_TOKEN');
+const mpWebhookSecret = readOptionalVariable('MP_WEBHOOK_SECRET');
 
 const rawBackendPublicUrl = readOptionalVariable('BACKEND_PUBLIC_URL');
 let backendPublicUrl;
@@ -112,5 +113,6 @@ export const env = Object.freeze({
   jwtExpiresIn,
   bookingExpirationMinutes,
   mpAccessToken,
+  mpWebhookSecret,
   backendPublicUrl,
 });
