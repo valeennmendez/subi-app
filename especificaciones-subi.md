@@ -25,7 +25,7 @@ Las reglas de Git, seguridad y comandos peligrosos están en `AGENTS.md` (en la 
 - **Backend:** Node.js con Express (JavaScript puro).
 - **Base de Datos:** PostgreSQL, corriendo en un contenedor de **Docker** local (con `docker-compose.yml`). No se usan servicios de base de datos en la nube en esta etapa.
 - **Autenticación:** **Propia, con JWT** (ver sección 7). No usar Supabase ni ningún servicio externo de autenticación.
-- **Pagos (Señas):** API de MercadoPago con **Checkout Pro** (preferencia + redirección) para cobrar el 15% del valor total, probado con el entorno **sandbox**. La preferencia se crea con la API HTTP de Checkout Pro usando `fetch` nativo, sin SDK. No se usa la API directa de pagos.
+- **Pagos (Señas):** API de MercadoPago con **Checkout Pro** (preferencia + redirección) para cobrar el 15% del valor total, probado con el entorno **sandbox**. La preferencia se crea y el pago se consulta con la API HTTP de MercadoPago usando `fetch` nativo; el paquete oficial `mercadopago` (versión exacta, fijada en `backend/package.json`) se usa solo para validar la firma de los webhooks. No se usa la API directa de pagos para cobrar.
 - **Estilos:** Tailwind CSS con componentes limpios y accesibles (ej. Shadcn UI o similar adaptado a React).
 
 ## 3. Funcionalidades del MVP
