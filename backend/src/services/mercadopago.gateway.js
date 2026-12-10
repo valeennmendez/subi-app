@@ -3,6 +3,7 @@ import { env } from '../config/env.js';
 // Módulo delgado sobre la API de preferencias de Checkout Pro. No toca la base
 // de datos ni conoce la lógica de reservas: solo arma la preferencia y la envía.
 const MP_PREFERENCES_URL = 'https://api.mercadopago.com/checkout/preferences';
+const MP_PAYMENTS_URL = 'https://api.mercadopago.com/v1/payments';
 
 // Las llamadas a MercadoPago no deben colgar la respuesta del endpoint.
 const REQUEST_TIMEOUT_MS = 10_000;
@@ -101,10 +102,11 @@ function validateTitle(title) {
   }
 }
 
-// El estado HTTP, el motivo y el nombre del error son lo único que se loguea:
-// nunca el token, el cuerpo de la solicitud ni el de la respuesta.
-function logGatewayFailure(reason, httpStatus = null) {
-  console.error('Error al crear la preferencia de pago:', {
+// La operación, el estado HTTP, el motivo y el nombre del error son lo único
+// que se loguea: nunca el token, el id del pago, el cuerpo de la solicitud ni
+// el de la respuesta.
+function logGatewayFailure(operation, reason, httpStatus = null) {
+  console.error(`Error al ${operation}:`, {
     name: 'PaymentGatewayError',
     reason,
     httpStatus,
@@ -228,7 +230,10 @@ export async function createPaymentPreference(
     const timedOut =
       error?.name === 'TimeoutError' || error?.name === 'AbortError';
 
-    logGatewayFailure(timedOut ? 'timeout' : 'network_error');
+    logGatewayFailure(
+      'crear la preferencia de pago',
+      timedOut ? 'timeout' : 'network_error',
+    );
 
     throw new PaymentGatewayError(
       timedOut
@@ -239,7 +244,11 @@ export async function createPaymentPreference(
   }
 
   if (!response.ok) {
-    logGatewayFailure('http_error', response.status);
+    logGatewayFailure(
+      'crear la preferencia de pago',
+      'http_error',
+      response.status,
+    );
 
     throw new PaymentGatewayError(
       `MercadoPago respondió con estado ${response.status}`,
@@ -252,7 +261,11 @@ export async function createPaymentPreference(
   try {
     payload = await response.json();
   } catch {
-    logGatewayFailure('invalid_response', response.status);
+    logGatewayFailure(
+      'crear la preferencia de pago',
+      'invalid_response',
+      response.status,
+    );
 
     throw new PaymentGatewayError(
       'MercadoPago devolvió una respuesta inválida',
@@ -268,7 +281,11 @@ export async function createPaymentPreference(
     preferenceId.trim() === '' ||
     paymentUrl === null
   ) {
-    logGatewayFailure('invalid_response', response.status);
+    logGatewayFailure(
+      'crear la preferencia de pago',
+      'invalid_response',
+      response.status,
+    );
 
     throw new PaymentGatewayError(
       'MercadoPago devolvió una respuesta inválida',
@@ -277,4 +294,132 @@ export async function createPaymentPreference(
   }
 
   return { preferenceId, paymentUrl };
+}
+
+// Consulta el pago real a MercadoPago. El estado nunca se toma del aviso: el
+// webhook usa este resultado para decidir. Devuelve solo los campos que
+// necesita el service; el payload crudo no sale de este módulo.
+// externalReference puede ser null: un pago sin referencia no es de Subi, así
+// que no es un error de la respuesta y un reintento no lo arreglaría.
+export async function getPaymentById(paymentId, options = {}) {
+  // Se leen en cada llamada para poder inyectar valores en los tests sin
+  // mockear módulos.
+  const accessToken = pickOption(options.accessToken, env.mpAccessToken);
+  const fetchImpl = pickOption(options.fetchImpl, globalThis.fetch);
+  const timeoutMs = pickOption(options.timeoutMs, REQUEST_TIMEOUT_MS);
+
+  if (typeof accessToken !== 'string' || accessToken.trim() === '') {
+    throw new PaymentGatewayError('Falta configurar MP_ACCESS_TOKEN', {
+      reason: 'missing_token',
+    });
+  }
+
+  if (typeof fetchImpl !== 'function') {
+    throw new PaymentGatewayError(
+      'No hay una implementación de fetch disponible',
+      { reason: 'missing_fetch' },
+    );
+  }
+
+  let response;
+
+  try {
+    response = await fetchImpl(
+      `${MP_PAYMENTS_URL}/${encodeURIComponent(paymentId)}`,
+      {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${accessToken.trim()}`,
+        },
+        signal: AbortSignal.timeout(timeoutMs),
+      },
+    );
+  } catch (error) {
+    const timedOut =
+      error?.name === 'TimeoutError' || error?.name === 'AbortError';
+
+    logGatewayFailure(
+      'consultar el pago',
+      timedOut ? 'timeout' : 'network_error',
+    );
+
+    throw new PaymentGatewayError(
+      timedOut
+        ? 'MercadoPago no respondió a tiempo'
+        : 'No se pudo conectar con MercadoPago',
+      { reason: timedOut ? 'timeout' : 'network_error' },
+    );
+  }
+
+  // 404 se distingue del resto de los 4xx: el service decide si conviene
+  // reintentar (por ejemplo, si el pago todavía no es consultable).
+  if (response.status === 404) {
+    logGatewayFailure('consultar el pago', 'not_found', 404);
+
+    throw new PaymentGatewayError('MercadoPago no encontró el pago', {
+      reason: 'not_found',
+      httpStatus: 404,
+    });
+  }
+
+  if (!response.ok) {
+    logGatewayFailure('consultar el pago', 'http_error', response.status);
+
+    throw new PaymentGatewayError(
+      `MercadoPago respondió con estado ${response.status}`,
+      { reason: 'http_error', httpStatus: response.status },
+    );
+  }
+
+  let payload;
+
+  try {
+    payload = await response.json();
+  } catch {
+    logGatewayFailure('consultar el pago', 'invalid_response', response.status);
+
+    throw new PaymentGatewayError(
+      'MercadoPago devolvió una respuesta inválida',
+      { reason: 'invalid_response', httpStatus: response.status },
+    );
+  }
+
+  const status = payload?.status;
+  const rawExternalReference = payload?.external_reference;
+  const transactionAmount = payload?.transaction_amount;
+  const currencyId = payload?.currency_id;
+
+  const externalReferenceIsValid =
+    rawExternalReference === undefined ||
+    rawExternalReference === null ||
+    typeof rawExternalReference === 'string';
+
+  const externalReference =
+    typeof rawExternalReference === 'string'
+      ? rawExternalReference.trim() || null
+      : null;
+
+  const hasAmount =
+    (typeof transactionAmount === 'number' &&
+      Number.isFinite(transactionAmount)) ||
+    (typeof transactionAmount === 'string' &&
+      transactionAmount.trim() !== '');
+
+  if (
+    typeof status !== 'string' ||
+    status.trim() === '' ||
+    !externalReferenceIsValid ||
+    !hasAmount ||
+    typeof currencyId !== 'string' ||
+    currencyId.trim() === ''
+  ) {
+    logGatewayFailure('consultar el pago', 'invalid_response', response.status);
+
+    throw new PaymentGatewayError(
+      'MercadoPago devolvió una respuesta inválida',
+      { reason: 'invalid_response', httpStatus: response.status },
+    );
+  }
+
+  return { status, externalReference, transactionAmount, currencyId };
 }

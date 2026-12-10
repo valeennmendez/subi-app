@@ -60,3 +60,8 @@ globalThis.fetch = async () => {
 // token real de .env ni el BACKEND_PUBLIC_URL del entorno del desarrollador.
 process.env.MP_ACCESS_TOKEN = 'test-access-token';
 process.env.BACKEND_PUBLIC_URL = '';
+
+// Secreto ficticio del webhook. Los tests firman con este valor y el
+// middleware lo valida contra el mismo; no es un secreto real de MercadoPago.
+export const TEST_WEBHOOK_SECRET = 'test-webhook-secret';
+process.env.MP_WEBHOOK_SECRET = TEST_WEBHOOK_SECRET;
