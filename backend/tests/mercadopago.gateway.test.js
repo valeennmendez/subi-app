@@ -4,6 +4,7 @@ import { describe, it, mock } from 'node:test';
 import { env } from '../src/config/env.js';
 import {
   createPaymentPreference,
+  getPaymentById,
   MAX_ITEM_TITLE_LENGTH,
   PaymentGatewayError,
 } from '../src/services/mercadopago.gateway.js';
@@ -15,6 +16,8 @@ const FRONTEND_URL = 'https://subi.example.com';
 const PREFERENCE_ID = '202809963-920c288b-4ebb-40be-966f-700250fa5370';
 const INIT_POINT = `https://www.mercadopago.com/mla/checkout/start?pref_id=${PREFERENCE_ID}`;
 const SANDBOX_INIT_POINT = `https://sandbox.mercadopago.com/mla/checkout/pay?pref_id=${PREFERENCE_ID}`;
+const PAYMENTS_URL = 'https://api.mercadopago.com/v1/payments';
+const PAYMENT_ID = '1234567890';
 
 // 02:30 UTC del 1 de enero: con offset -03:00 cae el 31 de diciembre a las
 // 23:30. Sirve para comprobar que la conversión preserva el instante.
@@ -65,6 +68,54 @@ function buildOptions(fetchImpl, overrides = {}) {
     timeoutMs: 1000,
     ...overrides,
   };
+}
+
+// getPaymentById solo lee estas tres opciones: no se reutiliza buildOptions
+// para no arrastrar frontendUrl ni backendPublicUrl.
+function buildPaymentOptions(fetchImpl, overrides = {}) {
+  return {
+    accessToken: ACCESS_TOKEN,
+    fetchImpl,
+    timeoutMs: 1000,
+    ...overrides,
+  };
+}
+
+function paymentPayload(overrides = {}) {
+  return {
+    status: 'approved',
+    external_reference: INPUT.bookingId,
+    transaction_amount: 1800.15,
+    currency_id: 'ARS',
+    ...overrides,
+  };
+}
+
+// jsonResponse usa 201 por defecto (preferencias); la consulta de pagos
+// responde 200.
+function paymentResponse(payload, status = 200) {
+  return jsonResponse(payload, status);
+}
+
+function paymentWithout(field) {
+  const payload = paymentPayload();
+
+  delete payload[field];
+
+  return payload;
+}
+
+async function assertGatewayError(promise, { reason, httpStatus } = {}) {
+  await assert.rejects(promise, (error) => {
+    assert.ok(error instanceof PaymentGatewayError);
+    assert.equal(error.reason, reason);
+
+    if (httpStatus !== undefined) {
+      assert.equal(error.httpStatus, httpStatus);
+    }
+
+    return true;
+  });
 }
 
 describe('createPaymentPreference', () => {
@@ -466,3 +517,241 @@ describe('createPaymentPreference', () => {
     }
   });
 });
+
+describe('getPaymentById', () => {
+  it('consulta la URL del pago con el id codificado y el encabezado de autorización', async () => {
+    const paymentId = 'abc/123 456';
+    const stub = createFetchStub(() => paymentResponse(paymentPayload()));
+
+    await getPaymentById(paymentId, buildPaymentOptions(stub.fetchImpl));
+
+    assert.equal(stub.calls.length, 1);
+
+    const { url, init } = stub.calls[0];
+
+    assert.equal(url, `${PAYMENTS_URL}/abc%2F123%20456`);
+    assert.equal(url, `${PAYMENTS_URL}/${encodeURIComponent(paymentId)}`);
+    assert.equal(init.method, 'GET');
+    assert.deepEqual(Object.keys(init.headers), ['Authorization']);
+    assert.equal(init.headers.Authorization, `Bearer ${ACCESS_TOKEN}`);
+    assert.equal('body' in init, false);
+  });
+
+  it('devuelve solo el estado, la referencia, el monto y la moneda', async () => {
+    const stub = createFetchStub(() => paymentResponse(paymentPayload()));
+
+    const result = await getPaymentById(
+      PAYMENT_ID,
+      buildPaymentOptions(stub.fetchImpl),
+    );
+
+    assert.deepEqual(result, {
+      status: 'approved',
+      externalReference: INPUT.bookingId,
+      transactionAmount: 1800.15,
+      currencyId: 'ARS',
+    });
+  });
+
+  const AMOUNT_CASES = [
+    { name: 'número', amount: 1800.15 },
+    { name: 'cadena', amount: '1800.15' },
+  ];
+
+  for (const { name, amount } of AMOUNT_CASES) {
+    it(`devuelve transaction_amount tal cual cuando es ${name}`, async () => {
+      const stub = createFetchStub(() =>
+        paymentResponse(paymentPayload({ transaction_amount: amount })),
+      );
+
+      const result = await getPaymentById(
+        PAYMENT_ID,
+        buildPaymentOptions(stub.fetchImpl),
+      );
+
+      assert.equal(result.transactionAmount, amount);
+      assert.equal(typeof result.transactionAmount, typeof amount);
+    });
+  }
+
+  const EMPTY_REFERENCE_CASES = [
+    { name: 'ausente', payload: paymentWithout('external_reference') },
+    { name: 'null', payload: paymentPayload({ external_reference: null }) },
+    { name: 'vacío', payload: paymentPayload({ external_reference: '' }) },
+    {
+      name: 'con solo espacios',
+      payload: paymentPayload({ external_reference: '   ' }),
+    },
+  ];
+
+  for (const { name, payload } of EMPTY_REFERENCE_CASES) {
+    it(`devuelve externalReference null si external_reference está ${name}`, async () => {
+      const stub = createFetchStub(() => paymentResponse(payload));
+
+      const result = await getPaymentById(
+        PAYMENT_ID,
+        buildPaymentOptions(stub.fetchImpl),
+      );
+
+      assert.equal(result.externalReference, null);
+    });
+  }
+
+  // La referencia ausente o vacía no es un error de la respuesta: se devuelve
+  // null y el service decide. Un tipo distinto sí invalida toda la respuesta.
+  const NON_STRING_REFERENCES = [123, true, {}, [], 1.5];
+
+  for (const value of NON_STRING_REFERENCES) {
+    it(`lanza invalid_response si external_reference es ${JSON.stringify(value)}`, async () => {
+      const stub = createFetchStub(() =>
+        paymentResponse(paymentPayload({ external_reference: value })),
+      );
+
+      await assertGatewayError(
+        getPaymentById(PAYMENT_ID, buildPaymentOptions(stub.fetchImpl)),
+        { reason: 'invalid_response', httpStatus: 200 },
+      );
+    });
+  }
+
+  const INVALID_FIELD_VALUES = [
+    { name: 'ausente', value: undefined },
+    { name: 'null', value: null },
+    { name: 'vacío', value: '' },
+    { name: 'con solo espacios', value: '   ' },
+    { name: 'booleano', value: true },
+    { name: 'objeto', value: {} },
+  ];
+
+  const REQUIRED_PAYMENT_FIELDS = [
+    'status',
+    'transaction_amount',
+    'currency_id',
+  ];
+
+  for (const field of REQUIRED_PAYMENT_FIELDS) {
+    for (const { name, value } of INVALID_FIELD_VALUES) {
+      it(`lanza invalid_response si ${field} está ${name}`, async () => {
+        const stub = createFetchStub(() =>
+          paymentResponse(paymentPayload({ [field]: value })),
+        );
+
+        await assertGatewayError(
+          getPaymentById(PAYMENT_ID, buildPaymentOptions(stub.fetchImpl)),
+          { reason: 'invalid_response', httpStatus: 200 },
+        );
+      });
+    }
+  }
+
+  it('lanza invalid_response si la respuesta no es JSON', async () => {
+    const stub = createFetchStub(
+      () => new Response('no es json', { status: 200 }),
+    );
+
+    await assertGatewayError(
+      getPaymentById(PAYMENT_ID, buildPaymentOptions(stub.fetchImpl)),
+      { reason: 'invalid_response', httpStatus: 200 },
+    );
+  });
+
+  it('distingue un 404 con reason not_found', async () => {
+    const stub = createFetchStub(() =>
+      paymentResponse({ message: 'no encontrado' }, 404),
+    );
+
+    await assertGatewayError(
+      getPaymentById(PAYMENT_ID, buildPaymentOptions(stub.fetchImpl)),
+      { reason: 'not_found', httpStatus: 404 },
+    );
+  });
+
+  for (const status of [401, 403, 429, 500]) {
+    it(`lanza http_error ante una respuesta ${status}`, async () => {
+      const stub = createFetchStub(() =>
+        paymentResponse({ message: 'detalle' }, status),
+      );
+
+      await assertGatewayError(
+        getPaymentById(PAYMENT_ID, buildPaymentOptions(stub.fetchImpl)),
+        { reason: 'http_error', httpStatus: status },
+      );
+    });
+  }
+
+  // Con un timeout corto y un fetch que lanza al instante, el test no espera
+  // los 10 segundos del valor real.
+  it('lanza timeout cuando el fetch aborta por vencimiento', async () => {
+    const stub = createFetchStub(async () => {
+      const error = new Error('timeout');
+      error.name = 'TimeoutError';
+      throw error;
+    });
+
+    await assertGatewayError(
+      getPaymentById(
+        PAYMENT_ID,
+        buildPaymentOptions(stub.fetchImpl, { timeoutMs: 5 }),
+      ),
+      { reason: 'timeout', httpStatus: null },
+    );
+  });
+
+  it('lanza network_error ante un error de red', async () => {
+    const stub = createFetchStub(async () => {
+      throw new TypeError('fetch failed');
+    });
+
+    await assertGatewayError(
+      getPaymentById(PAYMENT_ID, buildPaymentOptions(stub.fetchImpl)),
+      { reason: 'network_error', httpStatus: null },
+    );
+  });
+
+  it('sin token configurado lanza missing_token sin llamar a fetch', async () => {
+    const stub = createFetchStub(() => paymentResponse(paymentPayload()));
+
+    await assertGatewayError(
+      getPaymentById(
+        PAYMENT_ID,
+        buildPaymentOptions(stub.fetchImpl, { accessToken: '' }),
+      ),
+      { reason: 'missing_token' },
+    );
+
+    assert.equal(stub.calls.length, 0);
+  });
+
+  it('ni el mensaje del error ni lo logueado contienen el token ni el id del pago', async () => {
+    const paymentId = '998877665544';
+    const stub = createFetchStub(() =>
+      paymentResponse({ message: 'detalle' }, 400),
+    );
+    const consoleError = mock.method(console, 'error', () => {});
+
+    try {
+      await assert.rejects(
+        getPaymentById(paymentId, buildPaymentOptions(stub.fetchImpl)),
+        (error) => {
+          assert.ok(error instanceof PaymentGatewayError);
+          assert.equal(error.message.includes(ACCESS_TOKEN), false);
+          assert.equal(error.message.includes(paymentId), false);
+          return true;
+        },
+      );
+
+      assert.ok(consoleError.mock.callCount() >= 1);
+
+      const logged = JSON.stringify(
+        consoleError.mock.calls.map((call) => call.arguments),
+      );
+
+      assert.equal(logged.includes('http_error'), true);
+      assert.equal(logged.includes(ACCESS_TOKEN), false);
+      assert.equal(logged.includes(paymentId), false);
+    } finally {
+      consoleError.mock.restore();
+    }
+  });
+});
+
