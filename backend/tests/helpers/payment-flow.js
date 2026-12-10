@@ -92,6 +92,22 @@ export function stubPaymentError(paymentId, status) {
   );
 }
 
+// Rechaza la consulta sin esperas reales: getPaymentById traduce TimeoutError
+// a timeout y cualquier otro error a network_error.
+export function stubPaymentThrow(paymentId, error) {
+  paymentStubs.set(paymentId, () => {
+    throw error;
+  });
+}
+
+// Responde con un cuerpo crudo: permite simular una respuesta que no es JSON,
+// que getPaymentById traduce a invalid_response.
+export function stubPaymentRawBody(paymentId, body, status = 200) {
+  paymentStubs.set(paymentId, () =>
+    new Response(body, { status, headers: JSON_HEADERS }),
+  );
+}
+
 // Usuarios reales por la API: la reserva necesita filas válidas de users.
 export async function registerUser(overrides = {}) {
   userCounter += 1;
