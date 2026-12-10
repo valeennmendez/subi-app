@@ -79,7 +79,7 @@ Chat entre usuarios, notificaciones por email o push, reembolsos, panel de admin
   - `passenger_id` (UUID, FK -> users.id)
   - `seats_reserved` (INT)
   - `deposit_amount` (DECIMAL - el 15% calculado por el backend y guardado al crear el booking)
-  - `payment_id` (VARCHAR - ID de transacción de MercadoPago)
+  - `payment_id` (VARCHAR - ID de transacción de MercadoPago). Una reserva `expired` puede conservar un `payment_id`: el de un pago recibido después del vencimiento (ver el webhook en la sección 6).
   - `preference_id` (VARCHAR - ID de preferencia de Checkout Pro; nullable, sin UNIQUE)
   - `status` (ENUM: 'pending', 'confirmed', 'cancelled_by_passenger', 'expired')
   - `expires_at` (TIMESTAMPTZ, nullable - vencimiento de la reserva `pending`)
