@@ -1,4 +1,7 @@
-import { createBookingForPassenger } from '../services/booking.service.js';
+import {
+  createBookingForPassenger,
+  getBookingForPassenger,
+} from '../services/booking.service.js';
 
 export async function createBooking(req, res) {
   const { booking, paymentUrl } = await createBookingForPassenger(
@@ -7,4 +10,10 @@ export async function createBooking(req, res) {
   );
 
   return res.status(201).json({ booking, payment_url: paymentUrl });
+}
+
+export async function getBooking(req, res) {
+  const booking = await getBookingForPassenger(req.user.id, req.params.id);
+
+  return res.status(200).json({ booking });
 }

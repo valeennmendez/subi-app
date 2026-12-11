@@ -137,6 +137,30 @@ export async function insertPendingBooking(
   return rows[0];
 }
 
+// Lectura pura: sin FOR UPDATE ni transacción. El filtro de dueño va en el
+// WHERE para no cargar nunca una reserva ajena. is_expired usa el reloj de la
+// base y la misma comparación que el barrido (expires_at < now()).
+export async function findBookingForPassenger(db, bookingId, passengerId) {
+  const { rows } = await db.query(
+    `SELECT b.id, b.trip_id, b.seats_reserved, b.deposit_amount, b.status,
+            b.expires_at, b.created_at,
+            COALESCE(
+              b.status = 'pending' AND b.expires_at < now(),
+              false
+            ) AS is_expired,
+            t.origin_city, t.destination_city, t.departure_time,
+            t.price_per_seat, t.status AS trip_status
+     FROM bookings b
+     JOIN trips t ON t.id = b.trip_id
+     WHERE b.id = $1
+       AND b.passenger_id = $2
+     LIMIT 1`,
+    [bookingId, passengerId],
+  );
+
+  return rows[0] ?? null;
+}
+
 // Se guarda como mejor esfuerzo después de crear la preferencia: si falla, el
 // webhook encuentra la reserva por external_reference.
 export async function updateBookingPreferenceId(db, bookingId, preferenceId) {
