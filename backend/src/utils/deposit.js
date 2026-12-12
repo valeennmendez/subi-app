@@ -25,6 +25,14 @@ function parsePositiveInteger(value, label) {
   throw new Error(`${label} debe ser un entero positivo para calcular la seña`);
 }
 
+// Los centavos se pasan a pesos con dos decimales sin usar flotantes.
+function formatAmountFromCents(cents) {
+  const pesos = Math.trunc(cents / CENTS_PER_PESO);
+  const remainder = cents % CENTS_PER_PESO;
+
+  return `${pesos}.${String(remainder).padStart(2, '0')}`;
+}
+
 // Total en pesos = precio * asientos. La seña en centavos es total * 15.
 export function calculateDepositCents(pricePerSeat, seatsReserved) {
   const price = parsePositiveInteger(pricePerSeat, 'El precio por asiento');
@@ -35,8 +43,15 @@ export function calculateDepositCents(pricePerSeat, seatsReserved) {
 
 export function calculateDepositAmount(pricePerSeat, seatsReserved) {
   const depositCents = calculateDepositCents(pricePerSeat, seatsReserved);
-  const pesos = Math.trunc(depositCents / CENTS_PER_PESO);
-  const cents = depositCents % CENTS_PER_PESO;
 
-  return `${pesos}.${String(cents).padStart(2, '0')}`;
+  return formatAmountFromCents(depositCents);
+}
+
+// Total informativo de la reserva (sin la seña), con el mismo formato que
+// deposit_amount. Reutiliza la validación de enteros de la seña.
+export function calculateTotalAmount(pricePerSeat, seatsReserved) {
+  const price = parsePositiveInteger(pricePerSeat, 'El precio por asiento');
+  const seats = parsePositiveInteger(seatsReserved, 'La cantidad de asientos');
+
+  return formatAmountFromCents(price * seats * CENTS_PER_PESO);
 }

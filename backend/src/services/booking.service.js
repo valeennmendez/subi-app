@@ -7,6 +7,7 @@ import {
   expireBookingById,
   expirePendingBookings,
   findActiveBooking,
+  findBookingForPassenger,
   findTripForBooking,
   increaseAvailableSeats,
   insertPendingBooking,
@@ -15,7 +16,11 @@ import {
   updateBookingPreferenceId,
 } from '../repositories/booking.repository.js';
 import { toPublicBooking } from '../utils/booking.mapper.js';
-import { calculateDepositAmount } from '../utils/deposit.js';
+import {
+  calculateDepositAmount,
+  calculateTotalAmount,
+} from '../utils/deposit.js';
+import { isUuid } from '../utils/uuid.js';
 import {
   createPaymentPreference,
   MAX_ITEM_TITLE_LENGTH,
@@ -30,6 +35,7 @@ const ACTIVE_BOOKING_CONSTRAINT = 'bookings_active_trip_passenger_unique';
 const PASSENGER_FK_CONSTRAINT = 'bookings_passenger_id_fkey';
 
 const ACTIVE_BOOKING_MESSAGE = 'Ya tenés una reserva activa para este viaje';
+const BOOKING_NOT_FOUND_MESSAGE = 'Reserva no encontrada';
 const PAYMENT_UNAVAILABLE_MESSAGE =
   'No pudimos iniciar el pago. Intentá de nuevo en unos minutos.';
 
@@ -336,4 +342,38 @@ export async function createBookingForPassenger(passengerId, bookingData) {
   await saveBookingPreferenceId(booking.id, preference.preferenceId);
 
   return { booking, paymentUrl: preference.paymentUrl };
+}
+
+// Lectura pura: no ejecuta el barrido ni abre transacción. El 404 es el mismo
+// para una reserva inexistente y una ajena, para no filtrar qué ids existen.
+export async function getBookingForPassenger(passengerId, bookingId) {
+  if (!isUuid(bookingId)) {
+    throw new AppError(404, BOOKING_NOT_FOUND_MESSAGE);
+  }
+
+  const bookingRow = await findBookingForPassenger(
+    pool,
+    bookingId,
+    passengerId,
+  );
+
+  if (!bookingRow) {
+    throw new AppError(404, BOOKING_NOT_FOUND_MESSAGE);
+  }
+
+  return {
+    ...toPublicBooking(bookingRow),
+    total_amount: calculateTotalAmount(
+      bookingRow.price_per_seat,
+      bookingRow.seats_reserved,
+    ),
+    is_expired: bookingRow.is_expired,
+    trip: {
+      origin_city: bookingRow.origin_city,
+      destination_city: bookingRow.destination_city,
+      departure_time: bookingRow.departure_time,
+      price_per_seat: bookingRow.price_per_seat,
+      status: bookingRow.trip_status,
+    },
+  };
 }

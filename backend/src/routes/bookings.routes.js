@@ -1,5 +1,8 @@
 import { Router } from 'express';
-import { createBooking } from '../controllers/booking.controller.js';
+import {
+  createBooking,
+  getBooking,
+} from '../controllers/booking.controller.js';
 import { requireAuth } from '../middlewares/auth.middleware.js';
 import { validate } from '../middlewares/validate.middleware.js';
 import { createBookingSchema } from '../validators/booking.validator.js';
@@ -14,3 +17,7 @@ bookingsRouter.post(
   validate(createBookingSchema),
   createBooking,
 );
+
+// requireAuth va primero: sin sesión la respuesta es 401 aunque el id sea
+// inválido. El :id se valida en el service con isUuid, igual que en viajes.
+bookingsRouter.get('/:id', requireAuth, getBooking);
