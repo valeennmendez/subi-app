@@ -161,6 +161,35 @@ export async function findBookingForPassenger(db, bookingId, passengerId) {
   return rows[0] ?? null;
 }
 
+// Lectura pura de la reserva activa del pasajero en un viaje: sin FOR UPDATE ni
+// transacción. La consulta arranca en el viaje y las condiciones de la reserva
+// van en el ON para que un viaje sin reserva activa devuelva una fila con las
+// columnas de bookings en NULL, distinta de un viaje inexistente (sin filas).
+// El índice parcial de reserva activa garantiza como máximo una reserva.
+// has_active_booking es interno: la respuesta pública la arma el mapper.
+export async function findActiveBookingWithTrip(db, { tripId, passengerId }) {
+  const { rows } = await db.query(
+    `SELECT b.id, b.trip_id, b.seats_reserved, b.deposit_amount, b.status,
+            b.expires_at, b.created_at,
+            COALESCE(
+              b.status = 'pending' AND b.expires_at < now(),
+              false
+            ) AS is_expired,
+            (b.id IS NOT NULL) AS has_active_booking,
+            t.origin_city, t.destination_city, t.departure_time,
+            t.price_per_seat, t.status AS trip_status
+     FROM trips t
+     LEFT JOIN bookings b
+       ON b.trip_id = t.id
+      AND b.passenger_id = $2
+      AND b.status IN ('pending', 'confirmed')
+     WHERE t.id = $1`,
+    [tripId, passengerId],
+  );
+
+  return rows[0] ?? null;
+}
+
 // Se guarda como mejor esfuerzo después de crear la preferencia: si falla, el
 // webhook encuentra la reserva por external_reference.
 export async function updateBookingPreferenceId(db, bookingId, preferenceId) {
