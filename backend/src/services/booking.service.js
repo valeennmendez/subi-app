@@ -7,6 +7,7 @@ import {
   expireBookingById,
   expirePendingBookings,
   findActiveBooking,
+  findActiveBookingWithTrip,
   findBookingForPassenger,
   findTripForBooking,
   increaseAvailableSeats,
@@ -15,11 +16,8 @@ import {
   lockTripsWithExpiredBookings,
   updateBookingPreferenceId,
 } from '../repositories/booking.repository.js';
-import { toPublicBooking } from '../utils/booking.mapper.js';
-import {
-  calculateDepositAmount,
-  calculateTotalAmount,
-} from '../utils/deposit.js';
+import { toBookingDetail, toPublicBooking } from '../utils/booking.mapper.js';
+import { calculateDepositAmount } from '../utils/deposit.js';
 import { isUuid } from '../utils/uuid.js';
 import {
   createPaymentPreference,
@@ -361,19 +359,30 @@ export async function getBookingForPassenger(passengerId, bookingId) {
     throw new AppError(404, BOOKING_NOT_FOUND_MESSAGE);
   }
 
-  return {
-    ...toPublicBooking(bookingRow),
-    total_amount: calculateTotalAmount(
-      bookingRow.price_per_seat,
-      bookingRow.seats_reserved,
-    ),
-    is_expired: bookingRow.is_expired,
-    trip: {
-      origin_city: bookingRow.origin_city,
-      destination_city: bookingRow.destination_city,
-      departure_time: bookingRow.departure_time,
-      price_per_seat: bookingRow.price_per_seat,
-      status: bookingRow.trip_status,
-    },
-  };
+  return toBookingDetail(bookingRow);
+}
+
+// Lectura pura de la reserva activa del pasajero en un viaje: sin barrido, sin
+// transacción y sin FOR UPDATE. Una reserva pending vencida sin barrer se
+// devuelve igual, con is_expired en true, porque el webhook todavía puede
+// confirmarla. La ausencia de reserva activa no es un 404: es { booking: null }.
+export async function getMyBookingForTrip(passengerId, tripId) {
+  if (!isUuid(tripId)) {
+    throw new AppError(404, 'Viaje no encontrado');
+  }
+
+  const bookingRow = await findActiveBookingWithTrip(pool, {
+    tripId,
+    passengerId,
+  });
+
+  if (!bookingRow) {
+    throw new AppError(404, 'Viaje no encontrado');
+  }
+
+  if (!bookingRow.has_active_booking) {
+    return null;
+  }
+
+  return toBookingDetail(bookingRow);
 }

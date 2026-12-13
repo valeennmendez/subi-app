@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { getMyBooking } from '../controllers/booking.controller.js';
 import {
   createTrip,
   getTrip,
@@ -24,6 +25,11 @@ tripsRouter.get(
   validateQuery(searchTripsQuerySchema),
   searchTrips,
 );
+
+// La reserva propia en un viaje es un subrecurso del viaje: vive acá y delega
+// en el controller de reservas. Tiene dos segmentos, así que no puede chocar
+// con /mine ni con /:id; igual se declara antes de /:id, la más general.
+tripsRouter.get('/:id/my-booking', requireAuth, getMyBooking);
 
 tripsRouter.get('/:id', optionalAuth, getTrip);
 
